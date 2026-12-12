@@ -44,6 +44,17 @@
   #ayuda.ver { display: block; }
   #ayuda a { color: var(--verde); font-weight: 700; }
   @media (prefers-reduced-motion: reduce) { #arranque, #arranque .puntos span { transition: none; animation: none; } }
+  /* Avisos en el teléfono (2.28.0): la petición de permiso tiene que salir de un toque en esta página */
+  #avisos-hoja { position: fixed; inset: 0; display: none; align-items: flex-end; justify-content: center; background: rgba(20,16,12,.45); z-index: 10; }
+  #avisos-hoja.ver { display: flex; }
+  #avisos-hoja > div { width: 100%; max-width: 480px; box-sizing: border-box; background: var(--fondo); border-radius: 20px 20px 0 0;
+    padding: 22px 20px calc(20px + env(safe-area-inset-bottom)); text-align: center; box-shadow: 0 -8px 30px rgba(0,0,0,.25); }
+  #avisos-hoja img { width: 64px; height: 64px; border-radius: 50%; }
+  #avisos-hoja h2 { margin: 10px 0 6px; font: 600 22px/1.2 Georgia, "Times New Roman", serif; }
+  #avisos-hoja p { margin: 0 0 16px; color: var(--suave); font-size: 15px; }
+  #avisos-hoja button { display: block; width: 100%; border: 0; border-radius: 12px; padding: 14px; font: 800 16px/1.2 inherit; cursor: pointer; }
+  #avisos-si { background: var(--verde); color: #fff; margin-bottom: 8px; }
+  #avisos-no { background: none; color: var(--suave); }
 </style>
 </head>
 <body>
@@ -54,6 +65,13 @@
   <div class="puntos" aria-hidden="true"><span></span><span></span><span></span></div>
   <p id="ayuda">¿Tarda mucho? <a id="directo" href="#" target="_blank" rel="noopener">Ábrela en el navegador</a></p>
 </div>
+<div id="avisos-hoja" role="dialog" aria-modal="true" aria-labelledby="avisos-titulo"><div>
+  <img src="icono-192.png" alt="">
+  <h2 id="avisos-titulo">Avisos en este teléfono</h2>
+  <p>Te avisaremos cuando se actualicen tus cuentas, tengas un cargo nuevo o te venza algo. Toca «Activar» y después «Permitir».</p>
+  <button type="button" id="avisos-si">Activar</button>
+  <button type="button" id="avisos-no">Ahora no</button>
+</div></div>
 <iframe id="app" title="Tesorería · Filà Almanzores" allow="clipboard-write; camera; autoplay" referrerpolicy="no-referrer"></iframe>
 <noscript><p style="padding:24px">Para usar la app activa JavaScript o abre directamente <a href="https://script.google.com/macros/s/AKfycbzrk_CxqGjrQtKCd8pdYUzf2Uf0FMrZ_yyi6Q0Ophw1PUJ_Rltv_MuI9FN9sqHKWtpdjg/exec">la app de Tesorería</a>.</p></noscript>
 <script>
@@ -86,6 +104,75 @@
     if (d.tipo === 'almanzores-pedir-sesion') e.source.postMessage({ tipo: 'almanzores-sesion', token: leer() }, e.origin);
     else if (d.tipo === 'almanzores-guardar-sesion') guardar(typeof d.token === 'string' && d.token.length >= 32 && d.token.length <= 200 ? d.token : null);
   });
+  // Avisos en el teléfono (2.28.0). La app (en el marco) pide el estado o la activación; esta página pide el permiso,
+  // registra sw-avisos.js y saca el código del teléfono de Firebase Cloud Messaging. La configuración de Firebase
+  // (pública) la manda la app; se guarda aquí para renovar el código al abrir.
+  var FB = 'https://www.gstatic.com/firebasejs/10.14.1/';
+  var AV_CLAVE = 'almanzores-avisos-config';
+  function plataforma() { var u = navigator.userAgent || ''; return /iPhone|iPad|iPod/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'ios' : /Android/.test(u) ? 'android' : 'otro'; }
+  function instalada() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+  function soporte() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function permiso() { return 'Notification' in window ? Notification.permission : 'no'; }
+  function configValida(c) {
+    if (!c || typeof c !== 'object') return null;
+    var ok = ['projectId', 'apiKey', 'messagingSenderId', 'appId', 'vapidKey'].every(function (k) { return typeof c[k] === 'string' && /^[A-Za-z0-9:_\-.]{3,200}$/.test(c[k]); });
+    return ok ? { projectId: c.projectId, apiKey: c.apiKey, messagingSenderId: c.messagingSenderId, appId: c.appId, vapidKey: c.vapidKey } : null;
+  }
+  function cargarScript(src) { return new Promise(function (ok, mal) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = function () { mal(new Error('No se ha podido cargar ' + src)); }; document.head.appendChild(s); }); }
+  var fbListo = null;
+  function firebaseMensajes(c) {
+    if (!fbListo) fbListo = cargarScript(FB + 'firebase-app-compat.js').then(function () { return cargarScript(FB + 'firebase-messaging-compat.js'); });
+    return fbListo.then(function () {
+      var app = firebase.apps.length ? firebase.app() : firebase.initializeApp({ apiKey: c.apiKey, projectId: c.projectId, messagingSenderId: c.messagingSenderId, appId: c.appId });
+      return firebase.messaging(app);
+    });
+  }
+  function codigoTelefono(c) {
+    return navigator.serviceWorker.register('sw-avisos.js', { scope: './' }).then(function (reg) {
+      return navigator.serviceWorker.ready.then(function () { return firebaseMensajes(c); })
+        .then(function (m) { return m.getToken({ vapidKey: c.vapidKey, serviceWorkerRegistration: reg }); });
+    });
+  }
+  function estadoAvisos(c) {
+    var base = { tipo: 'almanzores-avisos-estado', soporte: soporte(), instalada: instalada(), permiso: permiso(), plataforma: plataforma(), token: null };
+    if (!c || !base.soporte || base.permiso !== 'granted') return Promise.resolve(base);
+    return codigoTelefono(c).then(function (t) { base.token = t || null; return base; }, function () { return base; });
+  }
+  var hoja = document.getElementById('avisos-hoja'), pendiente = null;
+  function responder(d) { if (pendiente) { try { pendiente.w.postMessage(d, pendiente.origen); } catch (e) { /* sin app */ } } pendiente = null; hoja.classList.remove('ver'); }
+  document.getElementById('avisos-no').addEventListener('click', function () { responder({ tipo: 'almanzores-avisos-resultado', ok: false, permiso: permiso(), cancelado: true }); });
+  document.getElementById('avisos-si').addEventListener('click', function () {
+    if (!pendiente) return;
+    var c = pendiente.config;
+    Notification.requestPermission().then(function (p) {   // primero, dentro del toque (lo exige el iPhone)
+      if (p !== 'granted') return responder({ tipo: 'almanzores-avisos-resultado', ok: false, permiso: p });
+      return codigoTelefono(c).then(function (t) {
+        try { localStorage.setItem(AV_CLAVE, JSON.stringify(c)); } catch (e) { /* sin almacenamiento */ }
+        responder({ tipo: 'almanzores-avisos-resultado', ok: !!t, token: t || null, plataforma: plataforma(), permiso: p });
+      });
+    }).catch(function (e) { responder({ tipo: 'almanzores-avisos-resultado', ok: false, permiso: permiso(), error: String(e && e.message || e).slice(0, 200) }); });
+  });
+  window.addEventListener('message', function (e) {
+    if (!/^https:\/\/([a-z0-9-]+-script\.googleusercontent\.com|script\.google\.com)$/.test(e.origin)) return;
+    if (!esDeLaApp(e.source)) return;
+    var d = e.data || {}, w = e.source, origen = e.origin;
+    if (d.tipo === 'almanzores-avisos-estado') {
+      var c = configValida(d.config);
+      if (c) { try { localStorage.setItem(AV_CLAVE, JSON.stringify(c)); } catch (err) { /* nada */ } }
+      estadoAvisos(c).then(function (r) { try { w.postMessage(r, origen); } catch (err) { /* nada */ } });
+    } else if (d.tipo === 'almanzores-avisos-activar') {
+      var cfgAv = configValida(d.config);
+      if (!cfgAv || !soporte()) { w.postMessage({ tipo: 'almanzores-avisos-resultado', ok: false, permiso: permiso(), error: !cfgAv ? 'sin configuración' : 'sin soporte' }, origen); return; }
+      pendiente = { w: w, origen: origen, config: cfgAv };
+      hoja.classList.add('ver');
+      document.getElementById('avisos-si').focus();
+    } else if (d.tipo === 'almanzores-avisos-quitar') {
+      var cq = configValida(d.config);
+      (cq && permiso() === 'granted' ? firebaseMensajes(cq).then(function (m) { return m.deleteToken(); }) : Promise.resolve())
+        .then(function () { w.postMessage({ tipo: 'almanzores-avisos-quitado', ok: true }, origen); }, function () { w.postMessage({ tipo: 'almanzores-avisos-quitado', ok: false }, origen); });
+    }
+  });
+
   // Alta por enlace: https://filaalmanzores.github.io/?alta=CLAVE abre la pantalla de alta de la app
   // Enlace directo a una pantalla: ?ir=domiciliar abre «Pagos domiciliados» (solo valores conocidos)
   var alta = (location.search.match(/[?&]alta=([A-Za-z0-9]{8,80})(?:&|$)/) || [])[1];
