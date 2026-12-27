@@ -31,9 +31,10 @@
     box-sizing: border-box; overflow: hidden; }
   #app { display: block; width: 100%; height: 100%; border: 0; background: var(--fondo); }
   /* Bienvenida animada (2.39.1): la app ocupa toda la pantalla y lo que quede alrededor va en negro */
-  html, body { transition: background-color .5s ease; }
   html.intro, html.intro body { background: #070605; }
   html.intro #app { position: fixed; inset: 0; background: #070605; }
+  #tira { position: fixed; top: 0; left: 0; right: 0; height: 16px; z-index: 2147483647; pointer-events: none; background: var(--fondo); }
+  html.intro #tira { background: #070605; }
   #margenes { position: fixed; visibility: hidden; pointer-events: none; width: 0; height: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
   #arranque { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px;
     background: var(--fondo); text-align: center; padding: 24px; transition: opacity .35s ease; }
@@ -85,7 +86,9 @@
   var APP_URL = 'https://script.google.com/macros/s/AKfycbzrk_CxqGjrQtKCd8pdYUzf2Uf0FMrZ_yyi6Q0Ophw1PUJ_Rltv_MuI9FN9sqHKWtpdjg/exec';
   var marco = document.getElementById('app'), arranque = document.getElementById('arranque');
   document.getElementById('directo').href = APP_URL;
-  marco.addEventListener('load', function () { setTimeout(function () { arranque.classList.add('fuera'); }, 400); });
+  marco.addEventListener('load', function () { setTimeout(function () { arranque.classList.add('fuera'); setTimeout(quitarArranque, 450); }, 400); });
+  // Fuera del todo: invisible pero fija, el iPhone podía seguir tomando de ella el color de la franja de la hora
+  function quitarArranque() { arranque.style.display = 'none'; }
   setTimeout(function () { document.getElementById('ayuda').classList.add('ver'); }, 12000);
 
   // Sesión: la app (dentro del marco) la guarda aquí porque el iPhone no conserva el almacenamiento del marco.
@@ -111,9 +114,21 @@
     else if (d.tipo === 'almanzores-guardar-sesion') guardar(typeof d.token === 'string' && d.token.length >= 32 && d.token.length <= 200 ? d.token : null);
   });
   // Bienvenida animada (2.39.1): mientras dura, la app usa también la zona de la hora y la de la barra de inicio.
+  // Franja de la hora en el iPhone: el color sale de la página, pero iOS solo lo vuelve a leer cuando aparece o desaparece un
+  // elemento fijo arriba, no al cambiar colores. Una tira de 16 px con el color nuevo, un momento, le obliga a leerlo (2.40.2).
+  var tira = null;
+  function releerFranja() {
+    if (tira) tira.remove();
+    var t = tira = document.createElement('div'); t.id = 'tira'; t.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(t);
+    setTimeout(function () { t.remove(); if (tira === t) tira = null; }, 400);
+  }
   function intro(si) {
+    var cambia = document.documentElement.classList.contains('intro') !== si;
+    if (si) quitarArranque();
     document.documentElement.classList.toggle('intro', si);
     document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) { m.content = si ? '#070605' : m.dataset.normal; });
+    if (cambia) releerFranja();
   }
   marco.addEventListener('load', function () { intro(false); });
   window.addEventListener('message', function (e) {
